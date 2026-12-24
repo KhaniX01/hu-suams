@@ -350,92 +350,90 @@ function ensureDBDefaults(data: any) {
 }
 
 // Initialize local DB with template if it doesn't exist
-if (!fs.existsSync(DB_FILE)) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(initialData, null, 2));
+
+
+// Initialize local DB only in local development.
+if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
+  if (!fs.existsSync(DB_FILE)) {
+    fs.writeFileSync(DB_FILE, JSON.stringify(initialData, null, 2));
+  }
 }
 
 // Read helper
 export async function readLocalDB() {
-  if (process.env.VERCEL) {
-    try {
-      const res = await fetch(`https://kvdb.io/9YyoA8ZJWpeXrNBrU7KaRC/db_data`, { cache: 'no-store' });
-      if (res.ok) {
-        const kvData = await res.json();
-        const { data, changed } = ensureDBDefaults(kvData);
-        if (changed) {
-          await writeLocalDB(data);
-        }
-        return data;
-      } else if (res.status === 404) {
-        console.log('⚡ [SUAMS KV Fallback] KVdb.io is empty, seeding with committed local db.json...');
-        const localData = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-        const { data } = ensureDBDefaults(localData);
-        await writeLocalDB(data);
-        return data;
-      }
-    } catch (e) {
-      console.error('⚡ [SUAMS KV Fallback] Failed to read from KVdb.io:', e);
-    }
+  // Local JSON/KV fallback must never be used in production.
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+    throw new Error('Local database fallback is disabled in production.');
   }
 
   let rawData: any = {};
+
   try {
     rawData = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  } catch (e) {
+  } catch {
     rawData = {};
   }
 
   const { data, changed } = ensureDBDefaults(rawData);
+
   if (changed) {
     try {
       fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
-    } catch {}
+    } catch (error) {
+      console.error('[LOCAL_DB_WRITE]', error);
+    }
   }
+
   return data;
 }
 
 // Write helper
 export async function writeLocalDB(data: any) {
-  if (process.env.VERCEL) {
-    try {
-      const res = await fetch(`https://kvdb.io/9YyoA8ZJWpeXrNBrU7KaRC/db_data`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      if (res.ok) {
-        return true;
-      }
-    } catch (e) {
-      console.error('⚡ [SUAMS KV Fallback] Failed to write to KVdb.io:', e);
-    }
+  // Local JSON/KV fallback must never be used in production.
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+    throw new Error('Local database fallback is disabled in production.');
   }
 
   try {
     fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
     return true;
-  } catch (e) {
+  } catch (error) {
+    console.error('[LOCAL_DB_WRITE]', error);
     return false;
   }
 }
 
 let prismaCooldownUntil = 0;
-const PRISMA_COOLDOWN_MS = 60000; // 60s cooldown
+const PRISMA_COOLDOWN_MS = 60000;
 
-// Wrapper for DB operations with transparent fallback
-export async function executeDB<T>(dbOp: () => Promise<T>, fallbackOp: () => T | Promise<T>): Promise<T> {
-  // If Prisma recently failed to connect, use fallback immediately to keep response instant
+// Database operation wrapper
+export async function executeDB<T>(
+  dbOp: () => Promise<T>,
+  fallbackOp: () => T | Promise<T>
+): Promise<T> {
+
+  // Production must ALWAYS use PostgreSQL.
+  // Never silently switch to JSON or KV storage.
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+    return await dbOp();
+  }
+
+  // Development-only cooldown.
   if (Date.now() < prismaCooldownUntil) {
     return await fallbackOp();
   }
 
   try {
-    // Try querying Prisma DB
     return await dbOp();
   } catch (error: any) {
-    // If connection fails, set cooldown so subsequent requests don't hang for 20+ seconds
     prismaCooldownUntil = Date.now() + PRISMA_COOLDOWN_MS;
-    console.warn('⚡ [SUAMS Database Fallback] Falling back to local file DB:', error.message || error);
+
+    console.warn(
+      '[LOCAL DEVELOPMENT DB FALLBACK]',
+      error?.message || error
+    );
+
     return await fallbackOp();
   }
 }
+
