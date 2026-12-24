@@ -52,6 +52,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
           ...a,
           official: {
             id: official?.id,
+            userId: official?.userId || official?.user?.id || official?.id,
             title: official?.title,
             officeLocation: official?.officeLocation,
             user: {
@@ -81,10 +82,11 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
     // Access control
     const isOwner = appointment.bookedById === userId;
-    const isOfficialUser = appointment.official.userId === userId || appointment.official.id === userId;
+    const isOfficialUser = appointment.official?.userId === userId || appointment.official?.id === userId;
     const isAdmin = role === 'Admin';
+    const isAssistant = role === 'Assistant';
 
-    if (!isOwner && !isOfficialUser && !isAdmin) {
+    if (!isOwner && !isOfficialUser && !isAdmin && !isAssistant) {
       return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
     }
 
@@ -116,6 +118,35 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     }
 
     const { status, rejectionReason, rescheduleReason } = parsed.data;
+
+    // ── Authorization ────────────────────────────────────────────────────────
+    // Admin / Assistant: any appointment. Assigned official: their own appointments.
+    // Booking owner: may only cancel their own appointment. Everyone else: 403.
+    const target = await executeDB(
+      async () => {
+        const a = await prisma.appointment.findUnique({
+          where: { id },
+          select: { bookedById: true, official: { select: { userId: true } } },
+        });
+        return a ? { bookedById: a.bookedById, officialUserId: a.official?.userId } : null;
+      },
+      async () => {
+        const db = await readLocalDB();
+        const a = db.appointments?.find((item: any) => item.id === id);
+        if (!a) return null;
+        const o = db.officials?.find((x: any) => x.id === a.officialId);
+        return { bookedById: a.bookedById as string, officialUserId: (o?.userId as string | undefined) };
+      }
+    );
+    if (!target) {
+      return NextResponse.json({ success: false, error: 'Appointment not found' }, { status: 404 });
+    }
+    const privileged = role === 'Admin' || (role as string) === 'Assistant';
+    const isAssignedOfficial = !!target.officialUserId && target.officialUserId === userId;
+    const isOwnerCancel = target.bookedById === userId && status === 'Cancelled';
+    if (!privileged && !isAssignedOfficial && !isOwnerCancel) {
+      return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+    }
 
     const result = await executeDB(
       async () => {
@@ -177,7 +208,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
           createdAt: new Date().toISOString(),
         });
 
-        await writeLocalDB(db);
+        if (!(await writeLocalDB(db))) throw new Error('Failed to save the status change');
         return appt;
       }
     );

@@ -53,8 +53,11 @@ export const registerSchema = z
     password: passwordSchema,
     confirmPassword: z.string(),
     gender: z.enum(['Male', 'Female', 'Other', 'PreferNotToSay']),
+    // ── Security: 'Admin' is intentionally excluded from public self-registration.
+    // Administrator accounts may only be provisioned by an existing Admin via
+    // the admin user-management API (/api/admin/users).
     role: z.enum([
-      'Admin', 'ViceChancellor', 'Registrar', 'Dean', 'Chairman', 'HOD',
+      'ViceChancellor', 'Registrar', 'Dean', 'Chairman', 'HOD',
       'Director', 'Assistant', 'AdmissionOfficer', 'ExaminationOfficer',
       'Student', 'Teacher', 'Parent', 'Visitor', 'Alumni',
     ]),
@@ -134,10 +137,15 @@ export const createAppointmentSchema = z.object({
   startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Invalid time format'),
   purpose: z
     .string()
-    .min(10, 'Purpose must be at least 10 characters')
+    .min(3, 'Purpose must be at least 3 characters')
     .max(500, 'Purpose too long'),
   notes: z.string().max(1000, 'Notes too long').optional().or(z.literal('')),
   isUrgent: z.boolean().optional().default(false),
+  applicantName: z.string().min(2, 'Name is required').optional().or(z.literal('')),
+  applicantEmail: z.string().email('Valid email is required').optional().or(z.literal('')),
+  applicantPhone: z.string().optional().or(z.literal('')),
+  applicantUniversityId: z.string().optional().or(z.literal('')),
+  category: z.string().optional(),
 });
 
 export type CreateAppointmentInput = z.infer<typeof createAppointmentSchema>;
@@ -185,11 +193,11 @@ export type CreateUserInput = z.infer<typeof createUserSchema>;
 // ── Pagination ───────────────────────────────────────────────
 
 export const paginationSchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(10),
-  search: z.string().optional(),
-  sortBy: z.string().optional(),
-  sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
+  page: z.preprocess((val) => (val === null || val === undefined || val === '' ? 1 : val), z.coerce.number().int().min(1).default(1)),
+  limit: z.preprocess((val) => (val === null || val === undefined || val === '' ? 10 : val), z.coerce.number().int().min(1).max(100).default(10)),
+  search: z.preprocess((val) => (val === null || val === '' ? undefined : val), z.string().optional()),
+  sortBy: z.preprocess((val) => (val === null || val === '' ? undefined : val), z.string().optional()),
+  sortOrder: z.preprocess((val) => (val === null || val === '' ? 'desc' : val), z.enum(['asc', 'desc']).optional().default('desc')),
 });
 
 export type PaginationInput = z.infer<typeof paginationSchema>;

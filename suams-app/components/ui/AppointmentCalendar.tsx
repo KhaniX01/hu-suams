@@ -251,9 +251,9 @@ export default function AppointmentCalendar({
               </div>
             ) : (
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                {availableSlots.map((slot) => (
+                {[...new Set(availableSlots)].map((slot, idx) => (
                   <motion.button
-                    key={slot}
+                    key={`${slot}-${idx}`}
                     whileHover={{ scale: 1.03 }}
                     whileTap={{ scale: 0.97 }}
                     onClick={() => onSelectSlot?.(slot)}

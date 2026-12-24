@@ -158,6 +158,7 @@ export const CAN_BOOK_ROLES: UserRole[] = [
 // ── Public Routes (no auth required) ────────────────────────
 export const PUBLIC_ROUTES = [
   '/',
+  '/appointments',
   '/login',
   '/register',
   '/forgot-password',

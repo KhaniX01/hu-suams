@@ -15,6 +15,10 @@ import { registerSchema, type RegisterInput } from '@/lib/validations';
 import { getDashboardPath } from '@/lib/permissions';
 import type { UserRole } from '@/types';
 
+// ── Security: Administrator is not a self-registerable role. ─────────────────
+// Admin accounts are provisioned exclusively by an existing administrator.
+// Teacher/Faculty and official roles are registered here but require
+// administrator authorization before the account is activated.
 const ROLES: { value: UserRole; label: string; icon: string }[] = [
   { value: 'Student',            label: 'Student',              icon: '👨‍🎓' },
   { value: 'Teacher',            label: 'Teacher / Faculty',    icon: '👩‍🏫' },
@@ -30,7 +34,15 @@ const ROLES: { value: UserRole; label: string; icon: string }[] = [
   { value: 'Assistant',          label: 'Assistant',            icon: '📁' },
   { value: 'AdmissionOfficer',   label: 'Admission Officer',    icon: '📝' },
   { value: 'ExaminationOfficer', label: 'Examination Officer',  icon: '📊' },
-  { value: 'Admin',              label: 'Administrator',        icon: '🛡️' },
+  // NOTE: 'Admin' intentionally omitted — Administrator accounts cannot be
+  // self-registered. Provisioning is done exclusively via /api/admin/users.
+];
+
+// Roles that require administrator authorization before account activation.
+const APPROVAL_REQUIRED_ROLES: UserRole[] = [
+  'Teacher',
+  'ViceChancellor', 'Registrar', 'Dean', 'Chairman', 'HOD',
+  'Director', 'Assistant', 'AdmissionOfficer', 'ExaminationOfficer',
 ];
 
 const GENDERS = [
@@ -206,7 +218,14 @@ export default function RegisterPage() {
 
       setSuccess(true);
 
-      // Auto-login: sign in with the registered credentials
+      // If the role requires admin authorization, the account is inactive.
+      // Skip auto-login and redirect to login with a notification message.
+      if (json.requiresApproval) {
+        setTimeout(() => router.push('/login?pending=1'), 2000);
+        return;
+      }
+
+      // Auto-login: sign in with the registered credentials (public roles only)
       const signInResult = await signIn('credentials', {
         email: data.email,
         password: data.password,
@@ -232,16 +251,21 @@ export default function RegisterPage() {
   };
 
   if (success) {
+    const needsApproval = APPROVAL_REQUIRED_ROLES.includes(role as UserRole);
     return (
       <motion.div
         initial={{ opacity: 0, scale: 0.9 }}
         animate={{ opacity: 1, scale: 1 }}
         className="text-center py-10"
       >
-        <div className="text-6xl mb-4">🎉</div>
-        <h2 className="text-2xl font-bold mb-2">Account Created!</h2>
-        <p style={{ color: 'var(--text-secondary)' }}>
-          Redirecting you to sign in...
+        <div className="text-6xl mb-4">{needsApproval ? '\u23f3' : '\ud83c\udf89'}</div>
+        <h2 className="text-2xl font-bold mb-2">
+          {needsApproval ? 'Registration Submitted!' : 'Account Created!'}
+        </h2>
+        <p style={{ color: 'var(--text-secondary)', maxWidth: '28rem', margin: '0 auto' }}>
+          {needsApproval
+            ? 'Your registration request has been received. An administrator will review and activate your account. You will be able to sign in once your account is approved.'
+            : 'Redirecting you to sign in...'}
         </p>
       </motion.div>
     );
@@ -269,7 +293,7 @@ export default function RegisterPage() {
           Create Account
         </h1>
         <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-          Join Hazara University's smart appointment platform
+          Join Hazara University&apos;s smart appointment platform
         </p>
       </div>
 
@@ -335,6 +359,23 @@ export default function RegisterPage() {
               <FormSelect id="role" label="Role / Position" required error={errors.role?.message} {...register('role')}>
                 {ROLES.map((r) => <option key={r.value} value={r.value}>{r.icon} {r.label}</option>)}
               </FormSelect>
+
+              {/* Authorization notice for privileged roles */}
+              {APPROVAL_REQUIRED_ROLES.includes(role as UserRole) && (
+                <div
+                  className="flex items-start gap-3 p-3 rounded-xl text-xs"
+                  style={{ background: 'rgba(197,160,40,0.08)', border: '1px solid rgba(197,160,40,0.25)', color: 'var(--text-secondary)' }}
+                >
+                  <span className="flex-shrink-0 mt-0.5">🔒</span>
+                  <span>
+                    <strong style={{ color: 'var(--hu-accent)' }}>Authorization Required:</strong>{' '}
+                    {['Teacher'].includes(role)
+                      ? 'Teacher/Faculty accounts require university authorization before activation. An administrator will review your request.'
+                      : 'University official role accounts require administrator authorization before activation. Your request will be reviewed.'}
+                  </span>
+                </div>
+              )}
+
               <FormInput id="universityId" label="University ID (Optional)" type="text" placeholder="e.g. 2023-CS-001" error={errors.universityId?.message} {...register('universityId')} />
               {needsFaculty && (
                 <FormSelect id="facultyId" label="Faculty" error={errors.facultyId?.message} {...register('facultyId')}>

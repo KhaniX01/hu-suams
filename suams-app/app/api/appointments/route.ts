@@ -9,6 +9,21 @@ import { executeDB, readLocalDB, writeLocalDB } from '@/lib/db';
 import { createAppointmentSchema, paginationSchema } from '@/lib/validations';
 import { generateAppointmentNo } from '@/lib/utils';
 import type { UserRole } from '@/types';
+import bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
+
+// executeDB treats any throw as a DB outage and silently falls back to the local
+// store, which skips these checks. Business-rule errors are therefore returned
+// as values and re-thrown after executeDB returns.
+class BookingError extends Error {}
+async function guarded<T>(fn: () => Promise<T>): Promise<T | { bookingError: BookingError }> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof BookingError) return { bookingError: e };
+    throw e;
+  }
+}
 
 // ── GET /api/appointments ────────────────────────────────────
 export async function GET(req: NextRequest) {
@@ -20,17 +35,17 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = req.nextUrl;
     const { page, limit, search, sortOrder } = paginationSchema.parse({
-      page: searchParams.get('page'),
-      limit: searchParams.get('limit'),
-      search: searchParams.get('search'),
-      sortOrder: searchParams.get('sortOrder'),
+      page: searchParams.get('page') || undefined,
+      limit: searchParams.get('limit') || undefined,
+      search: searchParams.get('search') || undefined,
+      sortOrder: searchParams.get('sortOrder') || undefined,
     });
 
     const userId = (session.user as any).id as string;
     const role = (session.user as any).role as UserRole;
 
     const where: any = {};
-    if (role === 'Admin') {
+    if (role === 'Admin' || (role as string) === 'Assistant') {
       if (search) {
         where.OR = [
           { appointmentNo: { contains: search } },
@@ -41,11 +56,19 @@ export async function GET(req: NextRequest) {
       ['ViceChancellor', 'Registrar', 'Dean', 'Chairman', 'HOD',
        'Director', 'AdmissionOfficer', 'ExaminationOfficer'].includes(role)
     ) {
-      // Find official record
-      const official = await prisma.official.findUnique({
-        where: { userId },
-        select: { id: true },
-      });
+      // Find official record safely
+      const official = await executeDB(
+        async () => {
+          return await prisma.official.findUnique({
+            where: { userId },
+            select: { id: true },
+          });
+        },
+        async () => {
+          const db = await readLocalDB();
+          return db.officials?.find((o: any) => o.userId === userId || o.id === userId);
+        }
+      );
       if (official) {
         where.officialId = official.id;
       } else {
@@ -85,7 +108,7 @@ export async function GET(req: NextRequest) {
         let appts = db.appointments || [];
 
         // Apply filters based on role
-        if (role !== 'Admin') {
+        if (role !== 'Admin' && (role as string) !== 'Assistant') {
           if (['ViceChancellor', 'Registrar', 'Dean', 'Chairman', 'HOD', 'Director', 'AdmissionOfficer', 'ExaminationOfficer'].includes(role)) {
             const official = db.officials?.find((o: any) => o.userId === userId);
             appts = appts.filter((a: any) => a.officialId === official?.id);
@@ -122,9 +145,9 @@ export async function GET(req: NextRequest) {
               user: { fullName: official?.user?.fullName || 'Official' },
             },
             bookedBy: {
-              fullName: student?.fullName || 'Student',
-              email: student?.email || '',
-              universityId: student?.universityId || '',
+              fullName: a.applicantName || student?.fullName || 'Applicant',
+              email: a.applicantEmail || student?.email || '',
+              universityId: a.applicantUniversityId || student?.universityId || '',
             }
           };
         });
@@ -157,11 +180,6 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await auth();
-    if (!session?.user) {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const userId = (session.user as any).id as string;
     const body = await req.json();
 
     const parsed = createAppointmentSchema.safeParse(body);
@@ -172,17 +190,97 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { officialId, appointmentDate, startTime, purpose, notes, isUrgent } = parsed.data;
+    const {
+      officialId: rawOfficialId,
+      appointmentDate,
+      startTime,
+      purpose,
+      notes,
+      isUrgent,
+      applicantName: rawApplicantName,
+      applicantEmail: rawApplicantEmail,
+      applicantPhone,
+      applicantUniversityId,
+      category,
+    } = parsed.data;
+
+    const sessionUser = session?.user as any;
+    const applicantName = (rawApplicantName || sessionUser?.name || sessionUser?.fullName || '').trim();
+    const applicantEmail = (rawApplicantEmail || sessionUser?.email || '').trim().toLowerCase();
+
+    // Check if we have user identification either via session or guest contact info
+    if (!session?.user && (!applicantName || !applicantEmail)) {
+      return NextResponse.json(
+        { success: false, error: 'Please enter your name and email address or sign in to confirm your appointment.' },
+        { status: 400 }
+      );
+    }
+
+    // Guest accounts are created with a random, unknowable password hash so the
+    // auto-created account can never be signed into with a shared/default password.
+    const DEFAULT_HASH = session?.user
+      ? ''
+      : await bcrypt.hash(randomBytes(32).toString('hex'), 10);
 
     // Check duplicate bookings, limit and insert in db
-    const createdAppointment = await executeDB(
-      async () => {
-        const official = await prisma.official.findUnique({
-          where: { id: officialId },
+    const outcome = await executeDB(
+      () => guarded(async () => {
+        // Resolve or create user if not signed in
+        let userId = sessionUser?.id as string;
+        if (!userId && applicantEmail) {
+          let user = await prisma.user.findUnique({
+            where: { email: applicantEmail },
+          });
+          if (!user) {
+            user = await prisma.user.create({
+              data: {
+                fullName: applicantName || 'Guest Applicant',
+                email: applicantEmail,
+                mobileNumber: applicantPhone || null,
+                universityId: applicantUniversityId || null,
+                role: (['Student', 'Teacher', 'Parent', 'Visitor', 'Alumni'].includes(category || '') ? category! : 'Student') as any,
+                passwordHash: DEFAULT_HASH,
+                isEmailVerified: true,
+                isActive: true,
+              },
+            });
+          }
+          userId = user.id;
+        }
+
+        const cleanId = rawOfficialId.trim();
+        const official = await prisma.official.findFirst({
+          where: {
+            OR: [
+              { id: cleanId },
+              { id: `${cleanId}-official` },
+              { id: cleanId.replace(/-official$/, '') },
+              { userId: cleanId },
+              { title: { contains: cleanId } },
+            ],
+          },
           include: { user: { select: { fullName: true } } },
         });
         if (!official || !official.isAvailable) {
-          throw new Error('Official not found or not available');
+          throw new BookingError('Official not found or not available');
+        }
+
+        // Idempotent re-submit: same booker + official + date + time that is still active
+        const existing = await prisma.appointment.findFirst({
+          where: {
+            bookedById: userId,
+            officialId: official.id,
+            appointmentDate: new Date(appointmentDate),
+            startTime,
+            status: { notIn: ['Cancelled', 'Rejected'] },
+          },
+        });
+        if (existing) {
+          return {
+            ...existing,
+            officialName: official.user?.fullName || official.title,
+            applicantName: applicantName || 'Applicant',
+          };
         }
 
         // Daily limit check
@@ -193,13 +291,13 @@ export async function POST(req: NextRequest) {
 
         const dailyCount = await prisma.appointment.count({
           where: {
-            officialId,
+            officialId: official.id,
             appointmentDate: { gte: dayStart, lte: dayEnd },
             status: { notIn: ['Cancelled', 'Rejected'] },
           },
         });
         if (dailyCount >= official.maxDailyAppointments) {
-          throw new Error('This official has reached their daily appointment limit.');
+          throw new BookingError('This official has reached their daily appointment limit.');
         }
 
         // End time calculation
@@ -210,7 +308,7 @@ export async function POST(req: NextRequest) {
         const apt = await prisma.appointment.create({
           data: {
             appointmentNo: generateAppointmentNo(),
-            officialId,
+            officialId: official.id,
             bookedById: userId,
             appointmentDate: new Date(appointmentDate),
             startTime,
@@ -233,16 +331,79 @@ export async function POST(req: NextRequest) {
           },
         }).catch(() => {});
 
-        return { ...apt, officialName: official.user.fullName };
-      },
-      async () => {
+        return {
+          ...apt,
+          officialName: official.user?.fullName || official.title,
+          applicantName: applicantName || 'Applicant',
+        };
+      }),
+      () => guarded(async () => {
         const db = await readLocalDB();
-        const official = db.officials?.find((o: any) => o.id === officialId);
-        if (!official || !official.isAvailable) {
-          throw new Error('Official not found or not available');
+
+        // Resolve or create user if not signed in
+        let userId = sessionUser?.id as string;
+        if (!userId && applicantEmail) {
+          let user = db.users?.find((u: any) => u.email?.toLowerCase() === applicantEmail.toLowerCase());
+          if (!user) {
+            user = {
+              id: 'user-' + Math.random().toString(36).substring(2, 9),
+              fullName: applicantName || 'Guest Applicant',
+              email: applicantEmail,
+              mobileNumber: applicantPhone || null,
+              universityId: applicantUniversityId || null,
+              role: (['Student', 'Teacher', 'Parent', 'Visitor', 'Alumni'].includes(category || '') ? category! : 'Student'),
+              passwordHash: DEFAULT_HASH,
+              isEmailVerified: true,
+              isActive: true,
+              createdAt: new Date().toISOString(),
+            };
+            db.users = db.users || [];
+            db.users.push(user);
+          }
+          userId = user.id;
         }
 
-        const apptNo = generateAppointmentNo();
+        const cleanId = rawOfficialId.trim().toLowerCase();
+        const official = db.officials?.find((o: any) => {
+          const oId = (o.id || '').toLowerCase();
+          const oUserId = (o.userId || '').toLowerCase();
+          return (
+            oId === cleanId ||
+            oId === `${cleanId}-official` ||
+            cleanId === `${oId}-official` ||
+            oUserId === cleanId ||
+            (cleanId.includes('vc') && oId.includes('vc')) ||
+            (cleanId.includes('registrar') && oId.includes('registrar')) ||
+            (cleanId.includes('admission') && oId.includes('admission')) ||
+            (cleanId.includes('exam') && oId.includes('exam'))
+          );
+        }) || db.officials?.[0];
+
+        if (!official || !official.isAvailable) {
+          throw new BookingError('Official not found or not available');
+        }
+
+        // Idempotent re-submit: same booker + official + date + time that is still active
+        const dupe = (db.appointments || []).find((a: any) =>
+          a.bookedById === userId &&
+          a.officialId === official.id &&
+          String(a.appointmentDate).slice(0, 10) === new Date(appointmentDate).toISOString().slice(0, 10) &&
+          a.startTime === startTime &&
+          !['Cancelled', 'Rejected'].includes(a.status)
+        );
+        if (dupe) {
+          return {
+            ...dupe,
+            officialName: official.user?.fullName || official.title || 'Official',
+            applicantName: dupe.applicantName || applicantName || 'Applicant',
+          };
+        }
+
+        // Appointment numbers are random; make sure the one issued is unique
+        let apptNo = generateAppointmentNo();
+        while ((db.appointments || []).some((a: any) => a.appointmentNo === apptNo)) {
+          apptNo = generateAppointmentNo();
+        }
         const [h, m] = startTime.split(':').map(Number);
         const endMinutes = h * 60 + m + (official.appointmentDurationMins || 20);
         const endTime = `${String(Math.floor(endMinutes / 60)).padStart(2, '0')}:${String(endMinutes % 60).padStart(2, '0')}`;
@@ -250,7 +411,7 @@ export async function POST(req: NextRequest) {
         const newApt = {
           id: 'apt-' + Math.random().toString(36).substring(2, 9),
           appointmentNo: apptNo,
-          officialId,
+          officialId: official.id,
           bookedById: userId,
           timeSlotId: null as string | null,
           appointmentDate: new Date(appointmentDate),
@@ -263,6 +424,13 @@ export async function POST(req: NextRequest) {
           rescheduleReason: null as string | null,
           isUrgent: isUrgent ?? false,
           reminderSent: false,
+          qrCode: null as string | null,
+          pdfPath: null as string | null,
+          applicantName: applicantName || 'Applicant',
+          applicantEmail: applicantEmail || '',
+          applicantPhone: applicantPhone || '',
+          applicantUniversityId: applicantUniversityId || '',
+          isGuest: !sessionUser?.id,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -283,15 +451,27 @@ export async function POST(req: NextRequest) {
           appointmentId: newApt.id,
           type: 'AppointmentBooked',
           title: 'Appointment Submitted',
-          message: `Your appointment request with ${official.user?.fullName || 'Official'} has been submitted successfully.`,
+          message: `Your appointment request with ${official.user?.fullName || official.title || 'Official'} has been submitted successfully.`,
           isRead: false,
           createdAt: new Date().toISOString(),
         });
 
-        await writeLocalDB(db);
-        return { ...newApt, officialName: official.user?.fullName || 'Official' };
-      }
+        // Never report success unless the record was actually written.
+        const persisted = await writeLocalDB(db);
+        if (!persisted) {
+          throw new Error('Your appointment could not be saved. Please try again later.');
+        }
+        return {
+          ...newApt,
+          officialName: official.user?.fullName || official.title || 'Official',
+          applicantName: applicantName || 'Applicant',
+        };
+      })
     );
+    if (outcome && typeof outcome === 'object' && 'bookingError' in outcome) {
+      return NextResponse.json({ success: false, error: (outcome as { bookingError: Error }).bookingError.message }, { status: 400 });
+    }
+    const createdAppointment = outcome;
 
     return NextResponse.json(
       { success: true, data: createdAppointment, message: 'Appointment booked successfully' },

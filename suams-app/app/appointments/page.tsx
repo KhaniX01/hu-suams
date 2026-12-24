@@ -86,6 +86,12 @@ export default function BookAppointmentPage() {
   const [notes, setNotes] = useState('');
   const [attachment, setAttachment] = useState<File | null>(null);
 
+  // Guest details states
+  const [applicantName, setApplicantName] = useState('');
+  const [applicantEmail, setApplicantEmail] = useState('');
+  const [applicantPhone, setApplicantPhone] = useState('');
+  const [applicantUniversityId, setApplicantUniversityId] = useState('');
+
   // Loaded from API
   const [officialsList, setOfficialsList] = useState<any[]>([]);
   const [availableSlots, setAvailableSlots] = useState<string[]>([]);
@@ -94,6 +100,17 @@ export default function BookAppointmentPage() {
   // Direct path booking (VC, Registrar, etc.)
   const [useDirectPath, setUseDirectPath] = useState(false);
   const [directOfficial, setDirectOfficial] = useState<any>(null);
+
+  // Pre-fill applicant details if user is authenticated
+  useEffect(() => {
+    if (session?.user) {
+      const u = session.user as any;
+      if (u.name || u.fullName) setApplicantName(u.name || u.fullName);
+      if (u.email) setApplicantEmail(u.email);
+      if (u.mobileNumber) setApplicantPhone(u.mobileNumber);
+      if (u.universityId) setApplicantUniversityId(u.universityId);
+    }
+  }, [session]);
 
   // Fetch officials
   useEffect(() => {
@@ -176,8 +193,11 @@ export default function BookAppointmentPage() {
 
   // Form submission
   const handleSubmit = async () => {
-    if (!session) {
-      setError('Please sign in to confirm your appointment.');
+    const finalName = (applicantName || (session?.user as any)?.name || (session?.user as any)?.fullName || '').trim();
+    const finalEmail = (applicantEmail || (session?.user as any)?.email || '').trim();
+
+    if (!session && (!finalName || !finalEmail)) {
+      setError('Please provide your name and email address to confirm your appointment.');
       return;
     }
     if (!official) {
@@ -194,6 +214,11 @@ export default function BookAppointmentPage() {
       purpose: subject + ': ' + reason,
       notes: notes,
       isUrgent: priority === 'High',
+      applicantName: finalName,
+      applicantEmail: finalEmail,
+      applicantPhone: applicantPhone,
+      applicantUniversityId: applicantUniversityId,
+      category: category,
     };
 
     try {
@@ -344,7 +369,20 @@ export default function BookAppointmentPage() {
                     {DIRECT_OFFICIALS.map(d => (
                       <button
                         key={d.id}
-                        onClick={() => { setDirectOfficial(d); setUseDirectPath(true); setStep(5); }}
+                        onClick={() => {
+                          const fallback = {
+                            id: `${d.id}-official`,
+                            title: d.title,
+                            user: { fullName: `Office of the ${d.title}` },
+                            isAvailable: true,
+                            maxDailyAppointments: 10,
+                            appointmentDurationMins: 20
+                          };
+                          setDirectOfficial(d);
+                          setOfficial(fallback);
+                          setUseDirectPath(true);
+                          setStep(5);
+                        }}
                         className="p-3 rounded-xl border text-left transition-all hover:scale-[1.02]"
                         style={{ borderColor: `${d.color}40`, background: `${d.color}08`, color: 'var(--text-primary)' }}
                       >
@@ -596,6 +634,75 @@ export default function BookAppointmentPage() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Contact Information (Guest or Authenticated) */}
+                  {!session ? (
+                    <div className="mt-2 pt-4 border-t border-white/10 flex flex-col gap-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="text-xs font-bold uppercase text-amber-400">Your Contact Details</span>
+                          <p className="text-[11px] text-zinc-400">Please provide your details so the secretariat can contact you regarding your appointment.</p>
+                        </div>
+                        <Link
+                          href="/login?callbackUrl=/appointments"
+                          className="text-xs font-semibold text-amber-400 hover:underline flex items-center gap-1"
+                        >
+                          Have an account? Sign In
+                        </Link>
+                      </div>
+
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase mb-1" style={{ color: 'var(--text-secondary)' }}>Full Name *</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Muhammad Ali"
+                            value={applicantName}
+                            onChange={(e) => setApplicantName(e.target.value)}
+                            className="w-full p-2.5 rounded-xl border border-[var(--border)] bg-black/45 text-sm text-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase mb-1" style={{ color: 'var(--text-secondary)' }}>Email Address *</label>
+                          <input
+                            type="email"
+                            placeholder="e.g. yourname@gmail.com"
+                            value={applicantEmail}
+                            onChange={(e) => setApplicantEmail(e.target.value)}
+                            className="w-full p-2.5 rounded-xl border border-[var(--border)] bg-black/45 text-sm text-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase mb-1" style={{ color: 'var(--text-secondary)' }}>Mobile Number (Optional)</label>
+                          <input
+                            type="tel"
+                            placeholder="e.g. 03001234567"
+                            value={applicantPhone}
+                            onChange={(e) => setApplicantPhone(e.target.value)}
+                            className="w-full p-2.5 rounded-xl border border-[var(--border)] bg-black/45 text-sm text-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase mb-1" style={{ color: 'var(--text-secondary)' }}>University / Reg ID (Optional)</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. 2023-CS-101"
+                            value={applicantUniversityId}
+                            onChange={(e) => setApplicantUniversityId(e.target.value)}
+                            className="w-full p-2.5 rounded-xl border border-[var(--border)] bg-black/45 text-sm text-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-2 pt-3 border-t border-white/10 flex items-center justify-between text-xs text-zinc-400">
+                      <span>Booking as: <strong className="text-white">{(session.user as any).name || (session.user as any).fullName}</strong> ({(session.user as any).email})</span>
+                      <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full font-bold">Verified Account</span>
+                    </div>
+                  )}
                 </div>
 
                 {subject && reason && (subject.trim().length < 3 || reason.trim().length < 5 || (subject + ': ' + reason).trim().length < 10) && (
@@ -604,12 +711,19 @@ export default function BookAppointmentPage() {
                   </p>
                 )}
 
+                {!session && (!applicantName.trim() || !applicantEmail.trim() || !applicantEmail.includes('@')) && (
+                  <p className="text-[11px] text-amber-400 mt-2">
+                    ⚠ Note: Please provide your name and a valid email address to proceed.
+                  </p>
+                )}
+
                 <div className="flex justify-end mt-6">
                   <button
                     disabled={
                       subject.trim().length < 3 || 
                       reason.trim().length < 5 || 
-                      (subject + ': ' + reason).trim().length < 10
+                      (subject + ': ' + reason).trim().length < 10 ||
+                      (!session && (!applicantName.trim() || !applicantEmail.trim() || !applicantEmail.includes('@')))
                     }
                     onClick={() => setStep(7)}
                     className="flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold bg-amber-500 text-black hover:bg-amber-400 disabled:opacity-40"
@@ -630,6 +744,14 @@ export default function BookAppointmentPage() {
                 <p className="text-sm mb-6" style={{ color: 'var(--text-secondary)' }}>Please review all choices before final submission.</p>
 
                 <div className="bg-black/35 rounded-2xl border border-[var(--border)] p-5 flex flex-col gap-4 text-sm">
+                  <div className="flex justify-between border-b border-white/5 pb-2">
+                    <span style={{ color: 'var(--text-secondary)' }}>Applicant</span>
+                    <span className="font-semibold text-white">{applicantName || (session?.user as any)?.name || 'Guest Applicant'}</span>
+                  </div>
+                  <div className="flex justify-between border-b border-white/5 pb-2">
+                    <span style={{ color: 'var(--text-secondary)' }}>Email</span>
+                    <span className="font-semibold text-zinc-300">{applicantEmail || (session?.user as any)?.email}</span>
+                  </div>
                   <div className="flex justify-between border-b border-white/5 pb-2">
                     <span style={{ color: 'var(--text-secondary)' }}>Category</span>
                     <span className="font-semibold">{category}</span>
@@ -707,7 +829,9 @@ export default function BookAppointmentPage() {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-zinc-400">Applicant Name</span>
-                      <span className="font-semibold text-zinc-800">{session?.user?.name || 'Applicant'}</span>
+                      <span className="font-semibold text-zinc-800">
+                        {submittedApt.applicantName || applicantName || (session?.user as any)?.name || 'Applicant'}
+                      </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-zinc-400">Official Target</span>

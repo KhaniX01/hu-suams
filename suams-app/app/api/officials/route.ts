@@ -11,9 +11,9 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = req.nextUrl;
     const { page, limit, search } = paginationSchema.parse({
-      page: searchParams.get('page'),
-      limit: searchParams.get('limit'),
-      search: searchParams.get('search'),
+      page: searchParams.get('page') || undefined,
+      limit: searchParams.get('limit') || undefined,
+      search: searchParams.get('search') || undefined,
     });
 
     const facultyId = searchParams.get('facultyId');
@@ -68,10 +68,14 @@ export async function GET(req: NextRequest) {
 
         // Apply filters
         if (available === 'true') list = list.filter((o: any) => o.isAvailable);
+        if (facultyId) list = list.filter((o: any) => o.facultyId === facultyId || o.faculty?.id === facultyId);
+        if (departmentId) list = list.filter((o: any) => o.departmentId === departmentId || o.department?.id === departmentId);
+        if (role) list = list.filter((o: any) => o.user?.role === role || o.role === role);
         if (search) {
           list = list.filter((o: any) =>
             o.title.toLowerCase().includes(search.toLowerCase()) ||
-            o.user?.fullName.toLowerCase().includes(search.toLowerCase())
+            o.user?.fullName.toLowerCase().includes(search.toLowerCase()) ||
+            (o.officeLocation && o.officeLocation.toLowerCase().includes(search.toLowerCase()))
           );
         }
 

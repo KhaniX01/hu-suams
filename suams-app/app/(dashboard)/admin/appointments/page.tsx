@@ -13,21 +13,59 @@ export default function AdminAppointmentsPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
 
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  const loadAppointments = async () => {
+    try {
+      const res = await fetch('/api/appointments?limit=100');
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setAppointments(
+          json.data.map((a: any) => ({
+            ...a,
+            priority: a.isUrgent ? 'High' : 'Medium',
+            appointmentDate: a.appointmentDate ? String(a.appointmentDate).slice(0, 10) : '',
+            bookedBy: a.bookedBy || { fullName: a.applicantName || 'Applicant' },
+            official: { title: a.official?.title || '', user: { fullName: a.official?.user?.fullName || 'Official' } },
+          }))
+        );
+      }
+    } catch {
+      /* leave list empty */
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    // Scaffold system wide appointment entries for HU officials
-    setAppointments([
-      { id: '1', appointmentNo: 'APT-2026-0091', bookedBy: { fullName: 'Zahid Mahmood', role: 'Student' }, official: { title: 'Vice Chancellor', user: { fullName: 'Prof. Dr. Mohsin Khan' } }, purpose: 'Degree Verification and Urgent Signature', priority: 'High', appointmentDate: '2026-07-14', startTime: '10:00', endTime: '10:20', status: 'Pending' },
-      { id: '2', appointmentNo: 'APT-2026-0092', bookedBy: { fullName: 'Dr. Asif Khan', role: 'Teacher' }, official: { title: 'Vice Chancellor', user: { fullName: 'Prof. Dr. Mohsin Khan' } }, purpose: 'HEC Research Grant Approval Support', priority: 'Medium', appointmentDate: '2026-07-14', startTime: '11:00', endTime: '11:30', status: 'Approved' },
-      { id: '3', appointmentNo: 'APT-2026-0093', bookedBy: { fullName: 'Saira Bibi', role: 'Parent' }, official: { title: 'Registrar', user: { fullName: 'Dr. Shahzad Rahman' } }, purpose: 'Late Admission Deadline Appeal', priority: 'Low', appointmentDate: '2026-07-15', startTime: '09:30', endTime: '09:50', status: 'Pending' }
-    ]);
-    setLoading(false);
+    loadAppointments();
   }, []);
 
+  const decide = async (id: string, status: 'Approved' | 'Rejected') => {
+    const body: any = { status };
+    if (status === 'Rejected') {
+      const reason = prompt('Reason for rejection (optional):');
+      if (reason === null) return;
+      if (reason) body.rejectionReason = reason;
+    }
+    const res = await fetch(`/api/appointments/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    setActionMsg(res.ok && json.success ? `Appointment ${status.toLowerCase()}.` : json.error || 'Action failed');
+    setTimeout(() => setActionMsg(null), 4000);
+    loadAppointments();
+  };
+
   const filteredAppts = appointments.filter((a) => {
+    const q = search.toLowerCase();
     const matchesSearch =
-      a.appointmentNo.toLowerCase().includes(search.toLowerCase()) ||
-      a.bookedBy.fullName.toLowerCase().includes(search.toLowerCase()) ||
-      a.official.user.fullName.toLowerCase().includes(search.toLowerCase());
+      (a.appointmentNo || '').toLowerCase().includes(q) ||
+      (a.bookedBy?.fullName || '').toLowerCase().includes(q) ||
+      (a.bookedBy?.email || '').toLowerCase().includes(q) ||
+      (a.official?.user?.fullName || '').toLowerCase().includes(q);
 
     const matchesStatus = statusFilter === 'All' || a.status === statusFilter;
 
@@ -47,6 +85,10 @@ export default function AdminAppointmentsPage() {
           </p>
         </div>
       </div>
+
+      {actionMsg && (
+        <div className="p-3.5 rounded-xl mb-6 border border-amber-500/20 bg-amber-500/5 text-xs text-amber-300">{actionMsg}</div>
+      )}
 
       {/* Filter toolbar */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
@@ -95,13 +137,18 @@ export default function AdminAppointmentsPage() {
                   <th className="p-4">Schedule Date/Time</th>
                   <th className="p-4">Priority</th>
                   <th className="p-4">Status</th>
+                  <th className="p-4">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y text-sm" style={{ borderColor: 'var(--border)' }}>
                 {filteredAppts.map((a) => (
                   <tr key={a.id} className="hover:bg-white/5 transition-colors">
                     <td className="p-4 font-mono font-bold text-amber-400">{a.appointmentNo}</td>
-                    <td className="p-4 text-white font-semibold">{a.bookedBy.fullName}</td>
+                    <td className="p-4 text-white font-semibold">
+                      {a.bookedBy.fullName}
+                      {a.isGuest && <span className="ml-2 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border text-zinc-300 border-white/10 bg-white/5">Guest</span>}
+                      {a.bookedBy.email && <div className="text-[10px] font-mono text-zinc-500 font-normal">{a.bookedBy.email}</div>}
+                    </td>
                     <td className="p-4 text-zinc-300">{a.official.user.fullName} ({a.official.title})</td>
                     <td className="p-4">
                       <div className="text-white">{a.appointmentDate}</div>
@@ -116,6 +163,14 @@ export default function AdminAppointmentsPage() {
                       <span className={cn('px-2.5 py-0.5 rounded-full text-xs font-bold border uppercase', getStatusColor(a.status))}>
                         {a.status}
                       </span>
+                    </td>
+                    <td className="p-4">
+                      {a.status === 'Pending' ? (
+                        <div className="flex gap-2">
+                          <button onClick={() => decide(a.id, 'Approved')} className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-green-500/10 hover:bg-green-500/20 text-green-400">Approve</button>
+                          <button onClick={() => decide(a.id, 'Rejected')} className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-red-500/10 hover:bg-red-500/20 text-red-400">Reject</button>
+                        </div>
+                      ) : <span className="text-zinc-600 text-xs">—</span>}
                     </td>
                   </tr>
                 ))}

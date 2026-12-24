@@ -7,32 +7,35 @@ import type { UserRole } from '@/types';
 // Retrieve timeslots
 export async function GET(req: NextRequest) {
   try {
-    const session = await auth();
-    if (!session?.user) {
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-    }
-
     const { searchParams } = req.nextUrl;
     let officialId = searchParams.get('officialId');
-    const userId = (session.user as any).id as string;
-    const role = (session.user as any).role as UserRole;
 
-    // If no officialId parameter, but current user is an official, default to their own slots
-    if (!officialId && ['ViceChancellor', 'Registrar', 'Dean', 'Chairman', 'HOD', 'Director', 'AdmissionOfficer', 'ExaminationOfficer'].includes(role)) {
-      const official = await executeDB(
-        async () => {
-          return await prisma.official.findUnique({
-            where: { userId },
-            select: { id: true }
-          });
-        },
-        async () => {
-          const db = await readLocalDB();
-          return db.officials?.find((o: any) => o.userId === userId);
+    // If no officialId parameter, check if current user is an official and default to their own slots
+    if (!officialId) {
+      const session = await auth();
+      if (!session?.user) {
+        return NextResponse.json({ success: false, error: 'officialId is required' }, { status: 400 });
+      }
+
+      const userId = (session.user as any).id as string;
+      const role = (session.user as any).role as UserRole;
+
+      if (['ViceChancellor', 'Registrar', 'Dean', 'Chairman', 'HOD', 'Director', 'AdmissionOfficer', 'ExaminationOfficer'].includes(role)) {
+        const official = await executeDB(
+          async () => {
+            return await prisma.official.findUnique({
+              where: { userId },
+              select: { id: true }
+            });
+          },
+          async () => {
+            const db = await readLocalDB();
+            return db.officials?.find((o: any) => o.userId === userId || o.id === userId);
+          }
+        );
+        if (official) {
+          officialId = official.id;
         }
-      );
-      if (official) {
-        officialId = official.id;
       }
     }
 
@@ -43,14 +46,29 @@ export async function GET(req: NextRequest) {
     const slots = await executeDB(
       async () => {
         return await prisma.timeSlot.findMany({
-          where: { officialId, isActive: true },
+          where: {
+            OR: [
+              { officialId },
+              { officialId: `${officialId}-official` },
+              { officialId: officialId.replace(/-official$/, '') }
+            ],
+            isActive: true
+          },
           orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }]
         });
       },
       async () => {
         const db = await readLocalDB();
         let list = db.timeSlots || [];
-        list = list.filter((s: any) => s.officialId === officialId && s.isActive !== false);
+        const targetId = officialId.toLowerCase();
+        list = list.filter((s: any) => {
+          const sOffId = (s.officialId || '').toLowerCase();
+          return (
+            sOffId === targetId ||
+            sOffId === `${targetId}-official` ||
+            sOffId === targetId.replace(/-official$/, '')
+          ) && s.isActive !== false;
+        });
         list.sort((a: any, b: any) => {
           if (a.dayOfWeek !== b.dayOfWeek) {
             return a.dayOfWeek - b.dayOfWeek;
